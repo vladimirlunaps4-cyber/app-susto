@@ -1,0 +1,401 @@
+name: Compilar APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+
+      - name: Crear proyecto
+        run: |
+          mkdir -p proj/app/src/main/java/com/example/sube proj/app/src/main/res/raw
+          cat > proj/settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = "SubeElVolumen"
+          include ':app'
+          EOF
+          cat > proj/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.9.2' apply false
+          }
+          EOF
+          cat > proj/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=false
+          android.nonTransitiveRClass=true
+          EOF
+          cat > proj/app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.example.sube'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId "com.example.sube"
+                  minSdk 24
+                  targetSdk 35
+                  versionCode 1
+                  versionName "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+          cat > proj/app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <application
+                  android:allowBackup="false"
+                  android:label="Sube el volumen"
+                  android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+              </application>
+          </manifest>
+          EOF
+          cat > proj/app/src/main/java/com/example/sube/MainActivity.java <<'EOF'
+          package com.example.sube;
+
+          import android.app.Activity;
+          import android.graphics.Color;
+          import android.media.AudioManager;
+          import android.media.MediaPlayer;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.FrameLayout;
+          import android.widget.TextView;
+
+          /**
+           * Al abrir: sonido ambiente bajo + pantalla negra con "sube el volumen".
+           * Cuando el volumen multimedia llega al máximo: suena el grito (res/raw/grito.wav).
+           *
+           * Para usar tu propio grito, reemplazá app/src/main/res/raw/grito.wav por tu
+           * archivo (wav, mp3 u ogg) con el mismo nombre base "grito". Si cambia la
+           * extensión, borrá antes el grito.wav original.
+           */
+          public class MainActivity extends Activity {
+
+              // Qué tan bajo suena el ambiente (0.0 a 1.0). Subilo si lo querés más fuerte.
+              private static final float AMBIENT_BASE_GAIN = 0.30f;
+              // Volumen (en %) al que se baja el teléfono si ya estaba al máximo al abrir.
+              private static final float START_VOLUME_IF_MAXED = 0.25f;
+              // Cada cuántos ms se revisa el volumen del sistema.
+              private static final long POLL_MS = 80;
+              // La app sube sola el volumen un escalón cada tantos ms (3000 = 3 segundos).
+              // Con 15 escalones: 3000 tarda unos 45 s en llegar al máximo. Subilo para ir más lento.
+              private static final long AUTO_RAISE_MS = 100;
+
+              private AudioManager audio;
+              private MediaPlayer ambient;
+              private MediaPlayer scream;
+              private TextView label;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+
+              private boolean fired = false;   // el grito ya está sonando / sonó
+              private float refRatio = 0.2f;   // proporción de volumen al abrir (referencia)
+              private long lastRaise = 0;      // cuándo fue el último escalón automático
+
+              private final Runnable poll = new Runnable() {
+                  @Override
+                  public void run() {
+                      check();
+                      handler.postDelayed(this, POLL_MS);
+                  }
+              };
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  setVolumeControlStream(AudioManager.STREAM_MUSIC);
+
+                  FrameLayout root = new FrameLayout(this);
+                  root.setBackgroundColor(Color.BLACK);
+
+                  label = new TextView(this);
+                  label.setText("sube el volumen");
+                  label.setTextColor(Color.WHITE);
+                  label.setTextSize(28f);
+                  label.setGravity(Gravity.CENTER);
+                  root.addView(label, new FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          FrameLayout.LayoutParams.MATCH_PARENT));
+                  setContentView(root);
+
+                  audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+                  hideSystemBars();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  hideSystemBars();
+
+                  int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                  int cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+
+                  // Si ya estaba al máximo, se baja para que el "sube el volumen" tenga sentido
+                  // y el grito no salte de entrada.
+                  if (cur >= max) {
+                      cur = Math.max(1, Math.round(max * START_VOLUME_IF_MAXED));
+                      audio.setStreamVolume(AudioManager.STREAM_MUSIC, cur, 0);
+                  }
+                  refRatio = Math.max(cur, 1) / (float) max;
+
+                  fired = false;
+                  lastRaise = android.os.SystemClock.elapsedRealtime();
+                  label.setVisibility(View.VISIBLE);
+                  startAmbient();
+                  handler.post(poll);
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  handler.removeCallbacks(poll);
+                  releasePlayers();
+              }
+
+              private void startAmbient() {
+                  if (ambient != null) return;
+                  ambient = MediaPlayer.create(this, R.raw.ambiente);
+                  if (ambient == null) return;
+                  ambient.setLooping(true);
+                  applyAmbientGain();
+                  ambient.start();
+              }
+
+              /**
+               * Mantiene el ambiente "igual de bajo" aunque suban el volumen del teléfono:
+               * a medida que el volumen del sistema sube, se baja la ganancia del reproductor.
+               */
+              private void applyAmbientGain() {
+                  if (ambient == null) return;
+                  int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                  int cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+                  float r = Math.max(cur, 1) / (float) max;
+                  float g = AMBIENT_BASE_GAIN * (refRatio * refRatio) / (r * r);
+                  g = Math.max(0.003f, Math.min(1f, g));
+                  ambient.setVolume(g, g);
+              }
+
+              private void check() {
+                  int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                  int cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+
+                  if (!fired) {
+                      // Sube el volumen de a poco por su cuenta.
+                      long now = android.os.SystemClock.elapsedRealtime();
+                      if (cur < max && now - lastRaise >= AUTO_RAISE_MS) {
+                          audio.setStreamVolume(AudioManager.STREAM_MUSIC, cur + 1, 0);
+                          lastRaise = now;
+                          cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+                      }
+                      applyAmbientGain();
+                      if (cur >= max) {
+                          fire();
+                      }
+                  } else if (cur < max && scream == null) {
+                      // Se vuelve a armar si bajan el volumen después del grito.
+                      fired = false;
+                      lastRaise = android.os.SystemClock.elapsedRealtime();
+                      label.setVisibility(View.VISIBLE);
+                      startAmbient();
+                  }
+              }
+
+              private void fire() {
+                  fired = true;
+                  label.setVisibility(View.INVISIBLE);
+
+                  if (ambient != null) {
+                      ambient.release();
+                      ambient = null;
+                  }
+
+                  scream = MediaPlayer.create(this, R.raw.grito);
+                  if (scream == null) return;
+                  scream.setVolume(1f, 1f);
+                  scream.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                      @Override
+                      public void onCompletion(MediaPlayer mp) {
+                          mp.release();
+                          scream = null;
+                      }
+                  });
+                  scream.start();
+              }
+
+              private void releasePlayers() {
+                  if (ambient != null) {
+                      ambient.release();
+                      ambient = null;
+                  }
+                  if (scream != null) {
+                      scream.release();
+                      scream = null;
+                  }
+              }
+
+              @SuppressWarnings("deprecation")
+              private void hideSystemBars() {
+                  getWindow().getDecorView().setSystemUiVisibility(
+                          View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                  | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                  | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                  | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                  | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                  | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) hideSystemBars();
+              }
+          }
+          EOF
+          cat > proj/make_audio.py <<'EOF'
+          import sys
+          import wave
+          import numpy as np
+          from scipy.signal import lfilter
+
+          SR = 44100
+          OUT = sys.argv[1]
+          rng = np.random.default_rng(7)
+
+
+          def write_wav(path, x):
+              x = np.clip(x, -1, 1)
+              pcm = (x * 32767).astype(np.int16)
+              with wave.open(path, "wb") as w:
+                  w.setnchannels(1)
+                  w.setsampwidth(2)
+                  w.setframerate(SR)
+                  w.writeframes(pcm.tobytes())
+
+
+          def resonator(x, f, bw):
+              r = np.exp(-np.pi * bw / SR)
+              theta = 2 * np.pi * f / SR
+              a = [1, -2 * r * np.cos(theta), r * r]
+              b = [1 - r]
+              return lfilter(b, a, x)
+
+
+          # AMBIENTE (loop de 8 s)
+          dur = 8.0
+          n = int(SR * dur)
+          t = np.arange(n) / SR
+          drone = (np.sin(2 * np.pi * 55 * t)
+                   + 0.7 * np.sin(2 * np.pi * 82.5 * t + 0.6)
+                   + 0.35 * np.sin(2 * np.pi * 110 * t + 1.3))
+          drone *= 0.75 + 0.25 * np.sin(2 * np.pi * 0.25 * t)
+          spec = np.fft.rfft(rng.standard_normal(n))
+          freqs = np.fft.rfftfreq(n, 1 / SR)
+          spec *= np.exp(-((freqs - 700) / 500.0) ** 2)
+          noise = np.fft.irfft(spec, n)
+          noise /= np.max(np.abs(noise))
+          noise *= 0.35 * (0.5 + 0.5 * np.sin(2 * np.pi * 0.125 * t - 1.0))
+          hiss = 0.04 * np.sin(2 * np.pi * 2200 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 0.375 * t))
+          amb = drone / 2.2 + noise + hiss
+          amb = amb / np.max(np.abs(amb)) * 0.8
+          write_wav(OUT + "/ambiente.wav", amb)
+
+          # GRITO saturado (~2.8 s)
+          dur = 2.8
+          n = int(SR * dur)
+          t = np.arange(n) / SR
+          f0 = 520 + 700 * (1 - np.exp(-t / 0.18))
+          f0 = f0 * (1 + 0.03 * np.sin(2 * np.pi * 6.5 * t))
+          f0 = f0 * (1 + 0.02 * np.convolve(rng.standard_normal(n), np.ones(400) / 400, mode="same") * 12)
+          f0 = np.where(t > 2.3, f0 * (1 - 0.35 * (t - 2.3) / 0.5), f0)
+          phase = 2 * np.pi * np.cumsum(f0) / SR
+          src = 2 * ((phase / (2 * np.pi)) % 1) - 1
+          src += 0.35 * (2 * (((2 * phase) / (2 * np.pi)) % 1) - 1)
+          src += 0.25 * rng.standard_normal(n)
+          y = (1.0 * resonator(src, 900, 160)
+               + 0.8 * resonator(src, 1700, 220)
+               + 0.6 * resonator(src, 2900, 300)
+               + 0.3 * resonator(src, 4200, 500))
+          env = np.minimum(1, t / 0.015)
+          env *= 1 - 0.18 * (0.5 + 0.5 * np.sin(2 * np.pi * 9 * t + rng.uniform(0, 6)))
+          env *= np.where(t > 2.45, np.clip((dur - t) / (dur - 2.45), 0, 1), 1)
+          y *= env
+          burst = rng.standard_normal(n) * np.exp(-t / 0.05)
+          y = y / np.max(np.abs(y)) + 0.6 * burst
+          y = y / np.max(np.abs(y))
+          y = np.tanh(7.0 * y)
+          y = np.clip(1.6 * y, -1, 1)
+          y = y / np.max(np.abs(y)) * 0.99
+          write_wav(OUT + "/grito.wav", y)
+          EOF
+
+      - name: Generar sonidos
+        run: |
+          pip install numpy scipy
+          python3 proj/make_audio.py proj/app/src/main/res/raw
+
+      - name: Compilar
+        run: |
+          cd proj
+          gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SubeElVolumen-apk
+          path: proj/app/build/outputs/apk/debug/app-debug.apk
