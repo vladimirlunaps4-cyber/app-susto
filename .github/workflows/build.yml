@@ -84,7 +84,7 @@ jobs:
 
               <application
                   android:allowBackup="false"
-                  android:label="Sube el volumen"
+                  android:label="Panel-de-control"
                   android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
 
                   <activity
