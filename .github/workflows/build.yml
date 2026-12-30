@@ -132,10 +132,10 @@ jobs:
               // Volumen (en %) al que se baja el teléfono si ya estaba al máximo al abrir.
               private static final float START_VOLUME_IF_MAXED = 0.25f;
               // Cada cuántos ms se revisa el volumen del sistema.
-              private static final long POLL_MS = 80;
+              private static final long POLL_MS = 1;
               // La app sube sola el volumen un escalón cada tantos ms (3000 = 3 segundos).
               // Con 15 escalones: 3000 tarda unos 45 s en llegar al máximo. Subilo para ir más lento.
-              private static final long AUTO_RAISE_MS = 100;
+              private static final long AUTO_RAISE_MS = 10;
 
               private AudioManager audio;
               private MediaPlayer ambient;
